@@ -134,6 +134,7 @@ if __name__ == "__main__":
     from RoombaEnv import RoombaEnv
     from ActiveInference import ActiveAgent
     from OptimalMoves import optimalPath
+    from HierarchicalActiveInference import HierActiveAgent
     import imageio.v2 as imageio
 
     #from seeds import seedEnv, seedAgent
@@ -141,11 +142,12 @@ if __name__ == "__main__":
     randomStart = True
     show = True
     filename = "gifs/roombaActiveInference.gif"
-    seed = 3
+    seed = 0
 
-    env = RoombaEnv((10,10), "binary", randomStart, "preset", 10000, None, 0.0, seed) ###sæt tilbage til true
+    env = RoombaEnv((10,10), "binary", randomStart, "preset", 10000, None, 0.1, seed) ###sæt tilbage til true
     envVariables = (env.width, env.height, env.observationMode, env.noiseLevel)
-    agent = ActiveAgent(envVariables, horizon=4, seed=seed)
+    agent = HierActiveAgent(envVariables, horizon=4, seed=seed)
+    #agent = ActiveAgent(envVariables, horizon=4, seed=seed)
     visualizer = RoombaVisualizer(env, agent)
 
     efficiency = []

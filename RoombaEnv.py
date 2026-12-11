@@ -13,7 +13,7 @@ class RoombaEnv(gym.Env):
         super().__init__()
 
         self.rng = np.random.default_rng(seed)
-        print(np.random.get_state())
+        #print(np.random.get_state())
 
         ###Lav nogle checks om input passer
 
@@ -214,7 +214,7 @@ class RoombaEnv(gym.Env):
                     color = (0, 128, 0) #green
 
                 elif objectType == -1:
-                    if mode in ("roomba", "combined"):
+                    if mode in ("position", "combined"):
                         #Roomba
                         color = (128, 128, 128) #grey
                     else:
@@ -262,7 +262,7 @@ class RoombaEnv(gym.Env):
                 pygame.draw.rect(surface, (180, 180, 180), rect, width=1)
 
         #draw roomba again as circle
-        if mode in ("roomba", "combined"):
+        if mode in ("position", "combined"):
             x, y = self.roombaPosition
             center = (x*cellSize + cellSize//2, y * cellSize + cellSize//2)
             radius = cellSize//3

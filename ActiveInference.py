@@ -5,10 +5,10 @@ from itertools import product
 #Based on the book Fundamentals of active inference
 #Uses a factorised binary map for its beliefs
 class ActiveAgent:
-    def __init__(self, envVariables, initialObstacleProbability=0.2, horizon=3, temperature=4.0, preference=0.9, policyDiscount=1.0, seed=None):
+    def __init__(self, envVariables, initialObstacleProbability=0.2, horizon=3, temperature=4.0, preference=0.9, policyDiscount=1.0, goalWeight = 1, seed=None):
 
         self.rng = np.random.default_rng(seed) #Used for picking random actions
-        print(np.random.get_state())
+        #print(np.random.get_state())
 
         #Hyper parameters for the agent
         self.initialObstacleProbability = initialObstacleProbability #What is the initial chance of blocks, slightly useless
@@ -16,6 +16,7 @@ class ActiveAgent:
         self.temperature = temperature #How much should lower EFE actions be prioritized if not deterministic
         self.preference = preference #What is the preference for not colliding ###Denne her er dårlig obv og skal måske ændres?
         self.policyDiscount = policyDiscount #Discount to future policies
+        self.goalWeight = goalWeight #For hierarchical model
     
         ###Lav nogle input checks her
 
@@ -26,9 +27,9 @@ class ActiveAgent:
             raise ValueError("Need ObservationMode to be \"binary \"")
 
         #Create possible positions
-        positions = [(x,y) for y in range(1, self.height - 1) for x in range(1, self.width - 1)]
-        self.positionIndex = {p: i for i, p in enumerate(positions)} #Faster lookup (and easier to code) for positions
-        self.numCells = len(positions)
+        self.positions = [(x,y) for y in range(1, self.height - 1) for x in range(1, self.width - 1)]
+        self.positionIndex = {p: i for i, p in enumerate(self.positions)} #Faster lookup for positions
+        self.numCells = len(self.positions)
 
         #Create possible actions
         self.actions = [(0,-1), (1,0), (0,1), (-1,0)] #up, right, down, left
@@ -36,7 +37,7 @@ class ActiveAgent:
 
         #Create array where, given current position and planned action, outputs endpoint
         self.actionOutcome = np.full((self.numCells, self.numActions), -1, dtype=np.int32)
-        for i, (x, y) in enumerate(positions):
+        for i, (x, y) in enumerate(self.positions):
             for j, (dx, dy) in enumerate(self.actions):
                 target = (x + dx, y + dy)
                 if target in self.positionIndex:
@@ -89,6 +90,34 @@ class ActiveAgent:
         prob = prob/prob.sum()
         return prob
 
+    def _predictPosFromObs(self, positionBelief, collisionProb, action, observation):
+        #Calculates the updated beliefs after action and observation
+        if observation == 1:
+            likelihoodCol = 1.0 - self.noiseLevel
+            likelihoodMove = self.noiseLevel
+        elif observation == 0:
+            likelihoodCol = self.noiseLevel
+            likelihoodMove = 1.0 - self.noiseLevel
+
+        #Update position belief
+        nextPos = np.zeros(self.numCells, dtype=np.float64)
+        for source in range(self.numCells):
+            weight = positionBelief[source]
+            probBlock = collisionProb[source]
+            target = self.actionOutcome[source, action]
+
+            nextPos[source] += weight * probBlock * likelihoodCol
+            if target >= 0:
+                nextPos[target] += weight * (1 - probBlock) * likelihoodMove
+
+        if nextPos.sum() == 0:
+            self.blockBelief *= 0.7
+            weight = np.clip(1.0 - self.blockBelief, 1e-9, 1.0)
+            nextPos = weight / weight.sum()
+        else:
+            nextPos = nextPos / nextPos.sum()
+        return nextPos
+
     def _inferObservation(self, positionBelief, blockBelief, exploredBelief, action, observation):
         #Calculates the updated beliefs after action and observation
 
@@ -116,19 +145,7 @@ class ActiveAgent:
         else: 
             nextExplore = exploredBelief
 
-        #Update position belief
-        nextPos = np.zeros(self.numCells, dtype=np.float64)
-        for source in range(self.numCells):
-            weight = positionBelief[source]
-            probBlock = collisionProb[source]
-            target = self.actionOutcome[source, action]
-
-            nextPos[source] += weight * probBlock * likelihoodCol
-            if target >= 0:
-                nextPos[target] += weight * (1 - probBlock) * likelihoodMove
-
-        if not nextPos.sum() == 0:
-            nextPos = nextPos / nextPos.sum()
+        nextPos = self._predictPosFromObs(positionBelief, collisionProb, action, observation)
 
         #Update map belief
         probTruth = positionBelief @ likelihoodTruth
@@ -177,10 +194,15 @@ class ActiveAgent:
             return 0.0
         return -probability * np.log(probability) - (1.0 - probability) * np.log(1.0 - probability)
 
+    @staticmethod
+    def _klDivergence(p, q):
+        mask = p > 0
+        return np.sum(p[mask] * (np.log(p[mask]) - np.log(q[mask])))
+    
     def _node(self, positionBelief, blockBelief, exploredBelief):
         return {"pb": positionBelief, "bb": blockBelief, "eb": exploredBelief, "cache": {}}
 
-    def _getPolicyStep(self, node, action, depth, horizon):
+    def _getPolicyStep(self, node, action, depth, horizon, goalPref):
         if action in node["cache"]:
             return node["cache"][action]
 
@@ -188,7 +210,7 @@ class ActiveAgent:
         blockBelief = node["bb"]
         exploredBelief = node["eb"]
 
-        immediateEFE, probObs = self._oneStepEFE(positionBelief, blockBelief, exploredBelief, action)
+        immediateEFE, probObs = self._oneStepEFE(positionBelief, blockBelief, exploredBelief, action, goalPref)
         nextNodes = {}
 
         if depth < horizon - 1:
@@ -210,7 +232,7 @@ class ActiveAgent:
         node["cache"][action] = result
         return result
     
-    def _oneStepEFE(self, positionBelief, blockBelief, exploredBelief, action):
+    def _oneStepEFE(self, positionBelief, blockBelief, exploredBelief, action, goalPref):
         collisionProb = self._collisionProbabilities(blockBelief, action)
         probCol = positionBelief @ collisionProb
         probCol = np.clip(probCol, 0, 1) #The prob sometimes becomes 1.0000000000000002 due error in the normalisation of the position belief
@@ -224,6 +246,16 @@ class ActiveAgent:
         risk = -np.sum(exploredBelief * np.log(self.C) + (1 - exploredBelief) * np.log1p(-self.C))
         information = self._binaryEntropy(probObs[1]) #- self._binaryEntropy(self.noiseLevel) This is a constant and since all policies are equally long we can cut it out
 
+        if goalPref is not None:
+            goalRisk = 0.0
+            for observation in (0, 1):
+                observationProb = probObs[observation]
+                if observationProb <= 0.0:
+                    continue
+                nextPos = self._predictPosFromObs(positionBelief, collisionProb, action, observation)
+                goalRisk += observationProb * self._klDivergence(nextPos, goalPref)
+            risk += self.goalWeight * goalRisk
+
         if information < 0.0:
             print(f"Negative information {information}")
             information = 0.0
@@ -231,11 +263,11 @@ class ActiveAgent:
         EFE = risk - information ###Måske tilføj mere vægt til information
         return EFE, probObs
 
-    def _evaluatePolicy(self, policy, node, depth=0):
+    def _evaluatePolicy(self, policy, node, goalPref, depth=0):
         #Recursive function for evaluating policy
 
         action = policy[depth]
-        immediateEFE, probObs, nextNodes = self._getPolicyStep(node, action, depth, len(policy))
+        immediateEFE, probObs, nextNodes = self._getPolicyStep(node, action, depth, len(policy), goalPref)
         if depth >= len(policy) - 1:
             return immediateEFE
         
@@ -245,18 +277,22 @@ class ActiveAgent:
             if prob <= 0.0:
                 continue
             next = nextNodes[obs]
-            futureEFE = self._evaluatePolicy(policy, next, depth + 1)
+            futureEFE = self._evaluatePolicy(policy, next, goalPref, depth + 1)
             expectedEFE += prob * futureEFE
 
-        return immediateEFE + self.policyDiscount * expectedEFE
+        EFE = immediateEFE + self.policyDiscount * expectedEFE
+        if EFE == float("inf"):
+            return 1000
+        else:
+            return EFE
 
-    def chooseAction(self, deterministic = False):
+    def chooseAction(self, deterministic = False, goalPref = None):
         #Chose action based on horizon 
         rootNode = self._node(self.positionBelief, self.blockBelief, self.exploredBelief)
 
         ###Vil gerne lave en mere sofistikeret valg af action, så horizon kan være større
         policies = list(product(range(self.numActions), repeat=self.horizon))
-        EFE = np.array([self._evaluatePolicy(policy, rootNode) for policy in policies], dtype=np.float64)
+        EFE = np.array([self._evaluatePolicy(policy, rootNode, goalPref) for policy in policies], dtype=np.float64)
 
 
         if deterministic:
