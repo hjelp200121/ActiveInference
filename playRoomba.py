@@ -1,7 +1,16 @@
 import pygame
 from RoombaEnv import RoombaEnv
 
-env = RoombaEnv((10,10), "binary", False, "preset", 10000, "human", 0)
+randomStart = False
+obstacleMode = "random"
+episodesPerRandom = 2
+show = True
+filename = "gifs/roombaActiveInference.gif"
+noiseLevel = 0
+seed = None
+
+env = RoombaEnv(randomStart=randomStart, obstacleMode=obstacleMode, episodesPerRandom=episodesPerRandom, renderMode="human", noiseLevel=noiseLevel, seed=seed)
+
 obs, info = env.reset()
 while True:
     for event in pygame.event.get():

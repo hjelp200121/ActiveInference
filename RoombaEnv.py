@@ -10,7 +10,7 @@ class RoombaEnv(gym.Env):
     #actions: up, right, down, left = 0,1,2,3
     #objects: roomba, empty, cleared, wall, table, sofa, couch, chair = -1,0,1,2,3,4,5,6
 
-    def __init__(self, gridSize=(10,10), observationMode="binary", randomStart=True, obstacleMode="preset", maxSteps=1000, renderMode="human", noiseLevel=0.1, seed=None):
+    def __init__(self, gridSize=(10,10), observationMode="binary", randomStart=True, obstacleMode="preset", episodesPerRandom=1, maxSteps=1000, renderMode="human", noiseLevel=0.1, seed=None):
         self.rng = np.random.default_rng(seed)
         #print(np.random.get_state())
 
@@ -21,8 +21,11 @@ class RoombaEnv(gym.Env):
         self.observationMode = observationMode
         self.randomStart = randomStart
         self.obstacleMode = obstacleMode
+        self.episodesPerRandom = episodesPerRandom
         self.maxSteps = maxSteps
         self.noiseLevel = noiseLevel
+
+        self.episodeNum = 0
 
         self.action_space = gym.spaces.Discrete(4)
 
@@ -48,6 +51,7 @@ class RoombaEnv(gym.Env):
     def reset(self, *, seed=None):
         super().reset(seed=seed)
         self.stepCount = 0
+
         self._createGrid()
 
         if self.renderMode == "human":
@@ -55,6 +59,7 @@ class RoombaEnv(gym.Env):
 
         self.lastObservation = 0
         info = self.grid, self.roombaPosition
+        self.episodeNum += 1
         return self.lastObservation, info
 
     def step(self, action):
@@ -118,32 +123,36 @@ class RoombaEnv(gym.Env):
         return self.lastObservation, reward, terminated, truncated, info
 
     def _createGrid(self):
-        self.grid = np.zeros((self.height, self.width), dtype=np.int8)
-        self.grid[0,:] = 2
-        self.grid[-1,:] = 2
-        self.grid[:,0] = 2
-        self.grid[:,-1] = 2
+        if self.episodeNum % self.episodesPerRandom == 0:
+            self.grid = np.zeros((self.height, self.width), dtype=np.int8)
+            self.grid[0,:] = 2
+            self.grid[-1,:] = 2
+            self.grid[:,0] = 2
+            self.grid[:,-1] = 2
 
-        if self.obstacleMode == "preset":
-            if self.width != 10 or self.height != 10:
-                raise ValueError(f"Grid size should be (10,10) for preset grid")
-            #Table
-            self.grid[6,6] = 3
-            self.grid[6,8] = 3
-            self.grid[8,6] = 3
-            self.grid[8,8] = 3
-            #Sofa
-            self.grid[1,5:9] = 4
-            self.grid[2,5] = 4
-            self.grid[2,8] = 4
-            #Couch
-            self.grid[6:8,2] = 5
-            self.grid[7,3] = 5
-            #Chairs
-            self.grid[3,3] = 6
-            self.grid[6,5] = 6
+            if self.obstacleMode == "preset":
+                if self.width != 10 or self.height != 10:
+                    raise ValueError(f"Grid size should be (10,10) for preset grid")
+                #Table
+                self.grid[6,6] = 3
+                self.grid[6,8] = 3
+                self.grid[8,6] = 3
+                self.grid[8,8] = 3
+                #Sofa
+                self.grid[1,5:9] = 4
+                self.grid[2,5] = 4
+                self.grid[2,8] = 4
+                #Couch
+                self.grid[6:8,2] = 5
+                self.grid[7,3] = 5
+                #Chairs
+                self.grid[3,3] = 6
+                self.grid[6,5] = 6
+            else:
+                self._createObj()
         else:
-            self._createObj()
+            self.grid[self.grid == -1] = 0
+            self.grid[self.grid == 1] = 0
 
         if self.randomStart:
             free = np.argwhere(self.grid == 0)
@@ -381,5 +390,5 @@ class RoombaEnv(gym.Env):
             self.clock = None
 
 if __name__ == "__main__":
-    env = RoombaEnv((10,10), "binary", False, "random", 1000, "human", 0)
+    env = RoombaEnv()
     env.reset()
