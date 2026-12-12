@@ -103,6 +103,8 @@ class ActiveAgent:
         nextPos = np.zeros(self.numCells, dtype=np.float64)
         for source in range(self.numCells):
             weight = positionBelief[source]
+            if weight == 0.0:
+                continue
             probBlock = collisionProb[source]
             target = self.actionOutcome[source, action]
 
@@ -110,13 +112,22 @@ class ActiveAgent:
             if target >= 0:
                 nextPos[target] += weight * (1 - probBlock) * likelihoodMove
 
-        if nextPos.sum() == 0:
-            self.blockBelief *= 0.7
-            weight = np.clip(1.0 - self.blockBelief, 1e-9, 1.0)
-            nextPos = weight / weight.sum()
-        else:
-            nextPos = nextPos / nextPos.sum()
-        return nextPos
+        total = nextPos.sum()
+        if not np.isfinite(total) or total <= 1e-15:
+            raise RuntimeError(
+                "Impossible observation under the current model. "
+                f"Action={action}, observation={observation}, "
+                f"position={np.argmax(positionBelief)}, "
+                f"collisionProb={collisionProb}"
+            )
+
+        # if nextPos.sum() == 0:
+        #     self.blockBelief *= 0.7
+        #     weight = np.clip(1.0 - self.blockBelief, 1e-9, 1.0)
+        #     nextPos = weight / weight.sum()
+        # else:
+        #     nextPos = nextPos / nextPos.sum()
+        return nextPos / total
 
     def _inferObservation(self, positionBelief, blockBelief, exploredBelief, action, observation):
         #Calculates the updated beliefs after action and observation

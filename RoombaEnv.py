@@ -163,6 +163,8 @@ class RoombaEnv(gym.Env):
         self.grid[y, x] = -1
         self.roombaPosition = (x, y)
         self._markCleared()
+        if np.sum(self.grid == 0) <= 20:
+            self._createGrid()
         return
 
     @staticmethod

@@ -148,7 +148,6 @@ if __name__ == "__main__":
     seed = None
 
     env = RoombaEnv(randomStart=randomStart, obstacleMode=obstacleMode, episodesPerRandom=episodesPerRandom, renderMode=None, noiseLevel=noiseLevel, seed=seed)
-    print(env.episodeNum)
     envVariables = (env.width, env.height, env.observationMode, env.noiseLevel)
     agent = HierActiveAgent(envVariables, horizon=4, seed=seed)
     #agent = ActiveAgent(envVariables, horizon=4, seed=seed)
