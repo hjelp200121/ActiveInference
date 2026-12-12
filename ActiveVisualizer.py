@@ -142,9 +142,9 @@ if __name__ == "__main__":
     randomStart = True
     show = True
     filename = "gifs/roombaActiveInference.gif"
-    seed = 0
+    seed = None
 
-    env = RoombaEnv((10,10), "binary", randomStart, "preset", 10000, None, 0.1, seed) ###sæt tilbage til true
+    env = RoombaEnv((10,10), "binary", randomStart, "random", 10000, None, 0.1, seed) ###sæt tilbage til true
     envVariables = (env.width, env.height, env.observationMode, env.noiseLevel)
     agent = HierActiveAgent(envVariables, horizon=4, seed=seed)
     #agent = ActiveAgent(envVariables, horizon=4, seed=seed)

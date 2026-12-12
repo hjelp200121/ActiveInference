@@ -1,5 +1,6 @@
 import numpy as np
 import gymnasium as gym
+from collections import deque
 
 class RoombaEnv(gym.Env):
     #Partially observable 2d grid-world environment where the agents acts as a roomba trying to clean a room
@@ -9,9 +10,7 @@ class RoombaEnv(gym.Env):
     #actions: up, right, down, left = 0,1,2,3
     #objects: roomba, empty, cleared, wall, table, sofa, couch, chair = -1,0,1,2,3,4,5,6
 
-    def __init__(self, gridSize, observationMode, randomStart, obstacleMode, maxSteps, renderMode, noiseLevel, seed=None):
-        super().__init__()
-
+    def __init__(self, gridSize=(10,10), observationMode="binary", randomStart=True, obstacleMode="preset", maxSteps=1000, renderMode="human", noiseLevel=0.1, seed=None):
         self.rng = np.random.default_rng(seed)
         #print(np.random.get_state())
 
@@ -78,8 +77,8 @@ class RoombaEnv(gym.Env):
 
         newPos = (x + dx, y + dy)
         #Check collision
-        noiseVal = self.rng.random(1) ###
-        obj = self._getObj(newPos)
+        noiseVal = self.rng.random(1)
+        obj = self.grid[newPos[1], newPos[0]]
         if obj == 0 or obj == 1:
             x,y = self.roombaPosition
             self.grid[y,x] = 1
@@ -128,42 +127,144 @@ class RoombaEnv(gym.Env):
         if self.obstacleMode == "preset":
             if self.width != 10 or self.height != 10:
                 raise ValueError(f"Grid size should be (10,10) for preset grid")
-            self.grid[1,5:9] = 4
-            self.grid[2,5] = 4
-            self.grid[2,8] = 4
-            self.grid[6:8,2] = 5
-            self.grid[7,3] = 5
-            self.grid[3,3] = 6
-            self.grid[6,5] = 6
+            #Table
             self.grid[6,6] = 3
             self.grid[6,8] = 3
             self.grid[8,6] = 3
             self.grid[8,8] = 3
+            #Sofa
+            self.grid[1,5:9] = 4
+            self.grid[2,5] = 4
+            self.grid[2,8] = 4
+            #Couch
+            self.grid[6:8,2] = 5
+            self.grid[7,3] = 5
+            #Chairs
+            self.grid[3,3] = 6
+            self.grid[6,5] = 6
         else:
-            ###Implementer funktionalitet for tilfældigt at genererede grids
-            return
+            self._createObj()
 
         if self.randomStart:
-            while True:
-                x,y = self._randPos()
-                if self.grid[y, x] == 0:
-                    self.grid[y, x] = -1
-                    break
-            self.roombaPosition = (x, y)
+            free = np.argwhere(self.grid == 0)
+            y, x = free[self.rng.integers(len(free))]
         else:
-            self.grid[1,1] = -1
-            self.roombaPosition = (1,1)
+            y, x = 1, 1
+
+        self.grid[y, x] = -1
+        self.roombaPosition = (x, y)
+        self._markCleared()
         return
 
-    def _randPos(self):
-        x = self.rng.integers(1, self.width - 1) ###
-        y = self.rng.integers(1, self.height - 1) ###
-        return x,y
+    @staticmethod
+    def _rotate(shape, turns):
+        rotated = list(shape)
+        for _ in range(turns):
+            rotated = [(-y, x) for x, y in rotated]
 
-    def _getObj(self, position):
-        x, y = position
-        return self.grid[y,x]
+        minX = min(x for x, _ in rotated)
+        minY = min(y for _, y in rotated)
+        return tuple(sorted((x - minX, y - minY) for x, y in rotated))
 
+    def _possiblePos(self, shape):
+        placements = set()
+        reservedStart = (1, 1) if not self.randomStart else None
+
+        for turns in range(4):
+            rotatedShape = self._rotate(shape, turns)
+            maxX = max(x for x, _ in rotatedShape)
+            maxY = max(y for _, y in rotatedShape)
+
+            for anchorY in range(1, self.height - 1 - maxY):
+                for anchorX in range(1, self.width - 1 - maxX):
+                    cells = tuple(sorted((anchorX + dx, anchorY + dy)for dx, dy in rotatedShape))
+
+                    if reservedStart is not None and reservedStart in cells:
+                        continue
+
+                    placements.add(cells)
+
+        placements = sorted(placements)
+        self.rng.shuffle(placements)
+        return placements
+
+    def _createObj(self):
+        shapes = {
+            3: ((0, 0), (2, 0), (0, 2), (2, 2)), #table
+            4: ((0, 0), (1, 0), (2, 0), (3, 0), (0, 1), (3, 1)), #sofa
+            5: ((0, 0), (0, 1), (1, 1)), #couch
+            6: ((0, 0),), #chair
+        }
+
+        objects = [
+            (4, shapes[4]),
+            (3, shapes[3]),
+            (5, shapes[5]),
+            (6, shapes[6]),
+            (6, shapes[6]),
+        ]
+        objects.sort(key=lambda item: len(item[1]), reverse=True)
+
+        candidates = [self._possiblePos(shape) for _, shape in objects]
+        if any(len(options) == 0 for options in candidates):
+            raise ValueError(
+                f"Grid size {self.width}x{self.height} is too small for the furniture"
+            )
+
+        def search(index, occupied):
+            if index == len(objects):
+                return []
+
+            objectType, _ = objects[index]
+            for cells in candidates[index]:
+                cellSet = set(cells)
+                if occupied.isdisjoint(cellSet):
+                    remainder = search(index + 1, occupied | cellSet)
+                    if remainder is not None:
+                        return [(objectType, cells)] + remainder
+            return None
+
+        placements = search(0, set())
+        if placements is None:
+            raise ValueError(
+                f"Could not fit all furniture in a {self.width}x{self.height} grid. "
+                "Use a larger grid size."
+            )
+
+        for objectType, cells in placements:
+            for x, y in cells:
+                self.grid[y, x] = objectType
+
+    def _markCleared(self):
+        #Floodfill to find all inaccessable tiles
+        startX, startY = self.roombaPosition
+        reachable = np.zeros((self.height, self.width), dtype=bool)
+        reachable[startY, startX] = True
+
+        queue = deque([(startX, startY)])
+        directions = ((0, -1), (1, 0), (0, 1), (-1, 0))
+
+        while queue:
+            x, y = queue.popleft()
+
+            for dx, dy in directions:
+                nextX = x + dx
+                nextY = y + dy
+
+                if not (0 <= nextX < self.width and 0 <= nextY < self.height):
+                    continue
+
+                if reachable[nextY, nextX]:
+                    continue
+
+                if self.grid[nextY, nextX] in (0, 1, -1):
+                    reachable[nextY, nextX] = True
+                    queue.append((nextX, nextY))
+
+        inaccessible = (self.grid == 0) & ~reachable
+        self.grid[inaccessible] = 1
+
+        return
 
     #Chatgpt helped with coding the render part
     def render(self):
@@ -280,5 +381,5 @@ class RoombaEnv(gym.Env):
             self.clock = None
 
 if __name__ == "__main__":
-    env = RoombaEnv((10,10), "binary", False, "preset", 10000, "human", 0)
+    env = RoombaEnv((10,10), "binary", False, "random", 1000, "human", 0)
     env.reset()
