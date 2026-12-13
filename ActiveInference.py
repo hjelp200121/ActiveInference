@@ -5,7 +5,7 @@ from itertools import product
 #Based on the book Fundamentals of active inference
 #Uses a factorised binary map for its beliefs
 class ActiveAgent:
-    def __init__(self, envVariables, initialObstacleProbability=0.2, horizon=3, temperature=4.0, preference=0.9, policyDiscount=1.0, goalWeight = 1, seed=None):
+    def __init__(self, envVariables, initialObstacleProbability=0.2, horizon=3, temperature=4.0, preference=0.9, policyDiscount=1.0, goalWeight = 1, mapChangePrior = 0.1, seed=None):
 
         self.rng = np.random.default_rng(seed) #Used for picking random actions
         #print(np.random.get_state())
@@ -17,6 +17,7 @@ class ActiveAgent:
         self.preference = preference #What is the preference for not colliding ###Denne her er dårlig obv og skal måske ændres?
         self.policyDiscount = policyDiscount #Discount to future policies
         self.goalWeight = goalWeight #For hierarchical model
+        self.mapChangePrior = mapChangePrior #Prior for chance that map changed
     
         ###Lav nogle input checks her
 
@@ -50,10 +51,18 @@ class ActiveAgent:
         #Call after environment reset
         #Gives starting B model from D model (not saved explicit)
 
-        if fullReset:
-            self.blockBelief = np.full(self.numCells, self.initialObstacleProbability, dtype=np.float64) #Initial block belief at creation of agent, uses obstacleProb hyperparameter
+        if not fullReset and self._hasMapMemory and hasattr(self, "blockBelief"):
+            previousMap = self.blockBelief.copy()
 
-        ###Skal måske også resette noget af dens belief om blocke? 
+            changedMap = np.full(self.numCells, self.initialObstacleProbability, dtype=np.float64)
+
+            self._mapHypothesisWeights = np.array([1.0 - self.mapChangePrior, self.mapChangePrior])
+            self._hypothesisBlockBeliefs = np.stack([previousMap, changedMap])
+            self.blockBelief = (self._mapHypothesisWeights @ self._hypothesisBlockBeliefs)
+        else:
+            self.blockBelief = np.full(self.numCells, self.initialObstacleProbability, dtype=np.float64)
+            self._mapHypothesisWeights = np.array([1.0, 0.0])
+            self._hypothesisBlockBeliefs = np.stack([self.blockBelief.copy(), self.blockBelief.copy()])
 
         if randomStart == True:
             #Changes position prior to be weighted towards cells the agent think is free based on earlier environments
@@ -62,11 +71,17 @@ class ActiveAgent:
         else:
             self.positionBelief = np.zeros_like(self.blockBelief, dtype=np.float64)
             self.positionBelief[0] = 1.0
+            self._hypothesisBlockBeliefs[:, (1,1)] = 0.0
+            self.blockBelief = (self._mapHypothesisWeights @ self._hypothesisBlockBeliefs)
 
         if self.positionBelief.max() > 1.0:
             raise ValueError("Position belief > 1 after reseting episode")
 
         self.exploredBelief = self.positionBelief.copy()
+
+        self._hypothesisPositionBeliefs = np.stack([self.positionBelief.copy(), self.positionBelief.copy()])
+        self._hypothesisExploredBeliefs = np.stack([self.exploredBelief.copy(), self.exploredBelief.copy()])
+        self._hasMapMemory = True
 
     def _collisionProbabilities(self, blockBelief, action):
         #Calculates P(collision| position, action, map belief)
@@ -197,7 +212,57 @@ class ActiveAgent:
 
     def update(self, action, observation):
         #Updates the agent
-        self.positionBelief, self.blockBelief, self.exploredBelief = self._inferObservation(self.positionBelief, self.blockBelief, self.exploredBelief, action, observation)
+        priorWeights = self._mapHypothesisWeights.copy()
+        likelihoods = np.zeros(2, dtype=np.float64)
+        branchUpdates = [None, None]
+
+        for h in range(2):
+            if priorWeights[h] <= 0.0:
+                continue
+
+            positionBelief = self._hypothesisPositionBeliefs[h]
+            blockBelief = self._hypothesisBlockBeliefs[h]
+            exploredBelief = self._hypothesisExploredBeliefs[h]
+
+            collisionProb = self._collisionProbabilities(blockBelief, action)
+            probCol = positionBelief @ collisionProb
+            probCol = np.clip(probCol, 0.0, 1.0)
+
+            probObs = self._observationProbabilities(probCol)
+            likelihoods[h] = probObs[observation]
+
+            if likelihoods[h] <= 0.0:
+                continue
+
+            # Update beliefs conditional on this hypothesis.
+            branchUpdates[h] = self._inferObservation(positionBelief, blockBelief, exploredBelief, action, observation)
+
+        unnormalizedWeights = priorWeights * likelihoods
+        evidence = unnormalizedWeights.sum()
+
+        if not np.isfinite(evidence) or evidence <= 0.0:
+            raise RuntimeError(
+                "Observation impossible under all map hypotheses."
+            )
+
+        posteriorWeights = unnormalizedWeights / evidence
+
+        # Store the updated conditional beliefs.
+        for h in range(2):
+            if branchUpdates[h] is None:
+                continue
+            nextPos, nextMap, nextExplore = branchUpdates[h]
+
+            self._hypothesisPositionBeliefs[h] = nextPos
+            self._hypothesisBlockBeliefs[h] = nextMap
+            self._hypothesisExploredBeliefs[h] = nextExplore
+
+        self._mapHypothesisWeights = posteriorWeights
+
+        self.positionBelief = (posteriorWeights @ self._hypothesisPositionBeliefs)
+        self.blockBelief = (posteriorWeights @ self._hypothesisBlockBeliefs)
+        self.exploredBelief = (posteriorWeights @ self._hypothesisExploredBeliefs)
+        #self.positionBelief, self.blockBelief, self.exploredBelief = self._inferObservation(self.positionBelief, self.blockBelief, self.exploredBelief, action, observation) #Old 1 liner update
 
     @staticmethod
     def _binaryEntropy(probability):
