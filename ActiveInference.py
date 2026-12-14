@@ -71,7 +71,7 @@ class ActiveAgent:
         else:
             self.positionBelief = np.zeros_like(self.blockBelief, dtype=np.float64)
             self.positionBelief[0] = 1.0
-            self._hypothesisBlockBeliefs[:, (1,1)] = 0.0
+            self._hypothesisBlockBeliefs[:, self.positionIndex[(1,1)]] = 0.0
             self.blockBelief = (self._mapHypothesisWeights @ self._hypothesisBlockBeliefs)
 
         if self.positionBelief.max() > 1.0:
@@ -362,7 +362,7 @@ class ActiveAgent:
         else:
             return EFE
 
-    def chooseAction(self, deterministic = False, goalPref = None):
+    def chooseAction(self, deterministic = False, goalPref = None, print = False):
         #Chose action based on horizon 
         rootNode = self._node(self.positionBelief, self.blockBelief, self.exploredBelief)
 
@@ -373,6 +373,8 @@ class ActiveAgent:
 
         if deterministic:
             policyIndex = np.argmin(EFE)
+            policyProbs = np.zeros(len(policies), dtype=np.float64)
+            policyProbs[policyIndex] = 1.0
         else:
             shiftedWeights = -self.temperature * (EFE - EFE.min())
             weights = np.exp(shiftedWeights)
@@ -380,6 +382,14 @@ class ActiveAgent:
             policyIndex = self.rng.choice(len(policies), p=policyProbs)
 
         action = policies[policyIndex][0]
+
+        #For debugging
+        firstActions = np.array([policy[0] for policy in policies])
+        actionProbabilities = np.bincount(firstActions, weights=policyProbs, minlength=self.numActions)
+
+        if print:
+            print("Action probabilities:", actionProbabilities)
+            print(f"EFE range: {EFE.min():.8f} - {EFE.max():.8f}")
         return action
 
     #Chatgpt helped with coding the render part
@@ -436,7 +446,6 @@ class ActiveAgent:
                         center = (x*cellSize + cellSize//2, y * cellSize + cellSize//2)
                         radius = cellSize//3
                         pygame.draw.circle(surface, (50, 100, 220), center, radius)
-                    
 
 if __name__ == "__main__":
     agent = ActiveAgent((10,10,"binary",0))

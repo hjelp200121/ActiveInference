@@ -139,7 +139,7 @@ if __name__ == "__main__":
 
     #from seeds import seedEnv, seedAgent
 
-    randomStart = False
+    randomStart = True
     obstacleMode = "random"
     episodesPerRandom = 1
     show = True

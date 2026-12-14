@@ -25,6 +25,7 @@ class HierActiveAgent(ActiveAgent):
         self.cellPositions = np.asarray(self.positions, dtype=np.int32)
         self.highLevelTarget = None
         self.lastHierarchyInfo = {} ### Dræb dette efter debugging
+        self.lastFineDistances = None ###Debugging
 
         self._buildGraph()
 
@@ -185,7 +186,7 @@ class HierActiveAgent(ActiveAgent):
         path.reverse()
         return path
 
-    def fineGridDistancesToRegion(self, goalCells, blockBelief, reachable, riskWeight=1.0):
+    def fineGridDistancesToRegion(self, goalCells, blockBelief, exploredBelief, reachable, riskWeight=1.0):
         traversable = blockBelief < 0.9
 
         if reachable is not None:
@@ -195,7 +196,8 @@ class HierActiveAgent(ActiveAgent):
         traversable[startCell] = True
 
         goalCells = np.asarray(goalCells, dtype=np.int32)
-        goalSeeds = goalCells[traversable[goalCells]]
+        unexploredMass = ((1.0 - blockBelief[goalCells]) * (1.0 - exploredBelief[goalCells]))
+        goalSeeds = goalCells[traversable[goalCells] & (unexploredMass > 1e-6)]
 
         distances = np.full(self.numCells, np.inf, dtype=np.float64)
 
@@ -218,32 +220,60 @@ class HierActiveAgent(ActiveAgent):
         distances, _ = self._dijkstra(goalSeeds, reverseAdjacency)
         return distances
 
-    def _makeGoalPreference(self, shortGoalRegion, blockBelief, exploredBelief, reachable):
-        goalCells = np.asarray(self.cellsInRegion[shortGoalRegion], dtype=np.int32)
-        goalCoords = self.cellPositions[goalCells]
+    def _makeGoalPreference(self, goalRegion, blockBelief, exploredBelief, reachable):
+        goalCells = np.asarray(self.cellsInRegion[goalRegion], dtype=np.int32)
 
         # Manhattan distance
         #distances = np.abs(self.cellPositions[:, None, :] - goalCoords[None, :, :]).sum(axis=2).min(axis=1)
 
         # real dist
-        distances = self.fineGridDistancesToRegion(goalCells, blockBelief, reachable)
+        distances = self.fineGridDistancesToRegion(goalCells, blockBelief, exploredBelief, reachable)
 
         freeProbability = np.clip(1.0 - blockBelief, 1e-6, 1.0)
         unexplored = 1.0 - exploredBelief
         revisitPreference = (self.revisitFloor + (1.0 - self.revisitFloor) * unexplored)
 
         logWeights = -distances + np.log(freeProbability) + np.log(revisitPreference)
-        logWeights -= np.max(logWeights)
-        weights = np.exp(logWeights)
+
+        valid = np.isfinite(logWeights)
 
         if reachable is not None:
-            weights *= np.asarray(reachable, dtype=np.float64)
+            valid &= reachable
+
+        if not np.any(valid):
+            raise RuntimeError(
+                "Cannot construct hierarchical goal preference!\n"
+                f"Short goal region: {goalRegion}\n"
+                f"Goal cells: {goalCells}\n"
+                f"Reachable goal cells: "
+                f"{goalCells[reachable[goalCells]]}\n"
+                f"Finite distances: {np.isfinite(distances).sum()}\n"
+                f"NaN distances: {np.isnan(distances).sum()}\n"
+                f"Revisit floor: {self.revisitFloor}"
+            )
+        maxLogWeight = np.max(logWeights[valid])
+
+        weights = np.zeros(self.numCells, dtype=np.float64)
+
+        weights[valid] = np.exp(
+            logWeights[valid] - maxLogWeight
+        )
+
         total = weights.sum()
 
         if not np.isfinite(total) or total <= 0.0:
-            return np.ones(self.numCells, dtype=np.float64) / self.numCells
+            raise FloatingPointError("Invalid weights when constructing goal preference.")
 
-        return weights / total
+        goalPreference = weights / total
+
+        # Small probability floor to prevent infinite KL divergences.
+        epsilon = 1e-12
+
+        goalPreference = (goalPreference + epsilon) / (1.0 + epsilon * self.numCells)
+
+        self.lastFineDistances = distances.copy() ###Debug
+
+        return goalPreference
 
     def _planHighLevelGoal(self):
         regionBelief = np.bincount(self.cellRegion, weights=self.positionBelief, minlength=self.numRegions).astype(np.float64)
@@ -343,7 +373,7 @@ class HierActiveAgent(ActiveAgent):
             # The graph is normally connected by construction, but retain a safe fallback if a future change introduces disconnected nodes.
             shortGoalRegion = selectedGoal
             path = [startRegion, selectedGoal]
-            self._highLevelTarget = None
+            self.highLevelTarget = None
             self.lastHierarchyInfo = {
                 "startRegion": startRegion,
                 "goalRegion": None,
@@ -362,8 +392,18 @@ class HierActiveAgent(ActiveAgent):
             shortGoalRegion = selectedGoal
 
         self.highLevelTarget = selectedGoal
-        goalPreference = self._makeGoalPreference(shortGoalRegion, self.blockBelief, self.exploredBelief, reachable=reachableMask)
+        goalPreference = self._makeGoalPreference(selectedGoal, self.blockBelief, self.exploredBelief, reachable=reachableMask)
 
+        ###Debug shit
+        self.lastHierarchyInfo["goalPreference"] = goalPreference.copy()
+        # print(
+        #     f"Goal preference: "
+        #     f"min={goalPreference.min():.8f}, "
+        #     f"max={goalPreference.max():.8f}, "
+        #     f"entropy={self._binaryEntropy(0) if False else -np.sum(goalPreference * np.log(goalPreference)):.4f}"
+        # )
+
+        ###Debug shit
         self.lastHierarchyInfo = {
             "startRegion": startRegion,
             "goalRegion": selectedGoal,
